@@ -391,7 +391,8 @@ end
         "r_12" => 0.07, "x_12" => 0.08,
         "r_23" => 0.09, "x_23" => 0.10,
         "r_13" => 0.11, "x_13" => 0.12,
-        "base_power_12" => 144.0, "base_power_23" => 50.0, "base_power_13" => 15.0,
+        # Whole numbers, as JSON hands back a base power written without a decimal point.
+        "base_power_12" => 144, "base_power_23" => 50, "base_power_13" => 15,
         "primary_turns_ratio" => 1.01, "secondary_turns_ratio" => 1.02,
         "tertiary_turns_ratio" => 1.03,
         "available_primary" => true, "available_secondary" => true,
