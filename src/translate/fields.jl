@@ -441,10 +441,37 @@ packages' public entry point for this (the runtime's `_decode`, under the name e
 is meant to call), so this routes every hand-built kwarg through the one path that already
 knows how to turn a raw value into `T`'s declared type, whatever shape that type is.
 """
-function _decode_kwargs(::Type{T}, kwargs::AbstractDict{Symbol}) where {T <: ICOM.APIModel}
+function _decode_kwargs(
+    ::Type{T},
+    kwargs::AbstractDict{Symbol},
+    owner::AbstractString,
+) where {T <: ICOM.APIModel}
     return Dict{Symbol, Any}(
-        key => ICOM.decode(fieldtype(T, key), value) for (key, value) in kwargs
+        key => _decode_field(T, key, value, owner) for (key, value) in kwargs
     )
+end
+
+"""
+One kwarg decoded against `T`'s field type. A value the schema rejects (an enum spelling PSY6
+lacks, say) errors with the component, field and value, which the decoder's own error omits.
+"""
+function _decode_field(::Type{T}, key::Symbol, value, owner::AbstractString) where {T}
+    try
+        return ICOM.decode(fieldtype(T, key), value)
+    catch e
+        if !(
+            e isa OpenAPI.Runtime.SchemaValidationError ||
+            e isa OpenAPI.Runtime.DecodeError
+        )
+            rethrow()
+        end
+        throw(
+            Psy5FormatError(
+                "$owner: field $key value $(repr(value)) is not a valid PSY6 " *
+                "$(nameof(T)).$key ($(sprint(showerror, e)))",
+            ),
+        )
+    end
 end
 
 """
@@ -471,6 +498,16 @@ A bus `base_voltage` is excluded: PowerSystems 6's `Line` check cannot handle an
 _non_physical_base(key::AbstractString, value::Real) =
     (startswith(key, "base_voltage_") || key == "rated_dc_voltage") && value <= 0
 _non_physical_base(::AbstractString, ::Any) = false
+
+"""
+`ThermalFuels` values PowerSystems 5.12 misspells, and the PSY6 spelling of each. 5.10
+spells them correctly.
+"""
+const PSY5_FUEL_SPELLINGS = Dict(
+    "BLASTE_FURNACE_GAS" => "BLAST_FURNACE_GAS",
+    "OTHEHR_BIOMASS_GAS" => "OTHER_BIOMASS_GAS",
+    "TIREDERIVED_FUEL" => "TIRE_DERIVED_FUEL",
+)
 
 _is_bool(::Bool) = true
 _is_bool(::Any) = false
@@ -525,6 +562,9 @@ function build_kwargs(
             kwargs[symbol] = _operational_state(value)
             continue
         end
+        if symbol === :fuel
+            value = get(PSY5_FUEL_SPELLINGS, value, value)
+        end
         value, write =
             _in_declared_units(T, symbol, key, value, units, kwargs, ledger, report)
         if write
@@ -534,7 +574,7 @@ function build_kwargs(
     for (key, value) in extra
         kwargs[key] = value
     end
-    return _decode_kwargs(T, kwargs)
+    return _decode_kwargs(T, kwargs, "$type_name \"$(get(raw, "name", ""))\"")
 end
 
 _in_declared_units(::Type, ::Symbol, ::AbstractString, value, ::Nothing, args...) =

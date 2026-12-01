@@ -758,7 +758,21 @@ Expected(kind, psy5_type, path, reason) =
 dropped_non_physical(psy5::Real, psy6) = psy5 <= 0 && isnothing(psy6)
 dropped_non_physical(_, _) = false
 
+# ThermalFuels values PowerSystems 5.12 misspells => the PSY6 spelling.
+const PSY5_FUEL_SPELLINGS = Dict(
+    "BLASTE_FURNACE_GAS" => "BLAST_FURNACE_GAS",
+    "OTHEHR_BIOMASS_GAS" => "OTHER_BIOMASS_GAS",
+    "TIREDERIVED_FUEL" => "TIRE_DERIVED_FUEL",
+)
+
 const EXPECTED = Expected[
+    Expected(
+        "value",
+        "*",
+        "fuel",
+        "PowerSystems 5.12 misspells this ThermalFuels value; PSY6 has the correct spelling",
+        (psy5, psy6) -> get(PSY5_FUEL_SPELLINGS, psy5, nothing) == psy6,
+    ),
     # PSY6 leaves a regulated bus unset for "none" (PSY5's 0) and for the device's own bus.
     Expected(
         "value",

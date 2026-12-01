@@ -466,7 +466,13 @@ function _winding_circuit(
         :control_objective => objective,
     )
     merge!(kwargs, bands)
-    circuit = POOM.TransformerCircuit(; _decode_kwargs(POOM.TransformerCircuit, kwargs)...)
+    circuit = POOM.TransformerCircuit(;
+        _decode_kwargs(
+            POOM.TransformerCircuit,
+            kwargs,
+            "$(component_type(raw)) \"$(raw["name"])\" winding $suffix",
+        )...,
+    )
     return circuit, consumed
 end
 
@@ -523,15 +529,15 @@ function translate(::Val{:Transformer3W}, raw::AbstractDict, ctx::TranslationCon
         secondary_circuit = circuits[2].id,
         tertiary_circuit = circuits[3].id,
         star_bus = lookup_id(ctx.ledger, reference_uuid(raw["star_bus"])),
-        r_12 = raw["r_12"],
-        x_12 = raw["x_12"],
-        r_23 = raw["r_23"],
-        x_23 = raw["x_23"],
-        r_31 = raw["r_13"],
-        x_31 = raw["x_13"],
-        base_power_12 = raw["base_power_12"],
-        base_power_23 = raw["base_power_23"],
-        base_power_31 = raw["base_power_13"],
+        r_12 = Float64(raw["r_12"]),
+        x_12 = Float64(raw["x_12"]),
+        r_23 = Float64(raw["r_23"]),
+        x_23 = Float64(raw["x_23"]),
+        r_31 = Float64(raw["r_13"]),
+        x_31 = Float64(raw["x_13"]),
+        base_power_12 = Float64(raw["base_power_12"]),
+        base_power_23 = Float64(raw["base_power_23"]),
+        base_power_31 = Float64(raw["base_power_13"]),
         # PSY5's star-to-ground shunt is two floats (g, b).
         magnetizing_shunt = ICOM.ComplexNumber(;
             real = Float64(raw["g"]),

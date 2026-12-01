@@ -141,6 +141,20 @@
         @test typeof(out_gen[1]) === ThermalStandard
         @test out_gen[1].base_power == 100.0
 
+        # PowerSystems 5.12's misspelled fuel names take the PSY6 spelling.
+        raw_gen["fuel"] = "TIREDERIVED_FUEL"
+        @test only(PSU.translate_component(raw_gen, ctx3)).fuel.value == "TIRE_DERIVED_FUEL"
+        # A value the schema rejects names the component, field and value.
+        raw_gen["fuel"] = "NOT_A_FUEL"
+        err = try
+            PSU.translate_component(raw_gen, ctx3)
+        catch e
+            e
+        end
+        @test err isa PSU.Psy5FormatError
+        @test occursin("ThermalStandard \"gen1\": field fuel value \"NOT_A_FUEL\"", err.msg)
+        delete!(raw_gen, "fuel")
+
         PSU.assign_id!(led3, "uuid-bus2")
         raw_bus2 = Dict{String, Any}(
             "__metadata__" => Dict("type" => "ACBus"),
