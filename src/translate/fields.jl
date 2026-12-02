@@ -19,7 +19,7 @@ field; the value comes from `__metadata__.type`, not a formula on the name.
 """
 const ONEOF_DISCRIMINATORS = Dict{String, Tuple{Symbol, String}}(
     "CostCurve" => (:variable_cost_type, "COST"),
-    "FuelCurve" => (:variable_cost_type, "FUEL"),
+    "FuelCurve" => (:variable_cost_type, "ENERGY_INPUT"),
     "InputOutputCurve" => (:curve_type, "INPUT_OUTPUT"),
     "IncrementalCurve" => (:curve_type, "INCREMENTAL"),
     "AverageRateCurve" => (:curve_type, "AVERAGE_RATE"),
@@ -241,18 +241,40 @@ function _rename_variable_operation_cost(
 end
 
 """
+PSY5 type names whose PSY6 model has another name. A PSY5 `FuelCurve` is a PSY6
+`EnergyInputCurve`.
+"""
+const PSY6_TYPE_NAMES = Dict{String, String}("FuelCurve" => "EnergyInputCurve")
+
+_psy6_type_name(::Nothing) = nothing
+_psy6_type_name(type_name::AbstractString) = get(PSY6_TYPE_NAMES, type_name, type_name)
+
+"""PSY5 `FuelCurve` keys -> their PSY6 `EnergyInputCurve` names."""
+const ENERGY_INPUT_CURVE_KEYS = Dict{String, String}(
+    "fuel_cost" => "energy_input_cost",
+    "fuel_cost_time_series" => "energy_input_cost_time_series",
+    "startup_fuel_offtake" => "startup_energy_input_offtake",
+    "fuel_units" => "energy_input_units",
+)
+
+"""
 PSY5 `FuelCurve` has no `fuel_units`: its y axis is MMBTU per hour by PSY5 convention. PSY6
-requires the field, so a `FuelCurve` without it gets `"MMBTU"`.
+requires `energy_input_units`, so a `FuelCurve` without it gets `"MMBTU"`.
 """
 const PSY5_FUEL_UNITS = "MMBTU"
 
-function _supply_fuel_units(value::AbstractDict, owner_type::Union{Nothing, AbstractString})
-    if owner_type != "FuelCurve" || haskey(value, "fuel_units")
+function _rename_fuel_curve_fields(
+    value::AbstractDict,
+    owner_type::Union{Nothing, AbstractString},
+)
+    if owner_type != "FuelCurve"
         return value
     end
-    supplied = copy(value)
-    supplied["fuel_units"] = PSY5_FUEL_UNITS
-    return supplied
+    renamed = Dict{String, Any}(get(ENERGY_INPUT_CURVE_KEYS, k, k) => v for (k, v) in value)
+    if !haskey(renamed, "energy_input_units")
+        renamed["energy_input_units"] = PSY5_FUEL_UNITS
+    end
+    return renamed
 end
 
 translate_value(value, ::Ledger, ::ConversionReport) = value
@@ -327,7 +349,7 @@ function translate_value(value::AbstractDict, ledger::Ledger, report::Conversion
     _check_no_time_series_pointers!(value, owner_type)
     promoted = _promote_market_bid_cost_scalars(value, owner_type)
     promoted = _rename_variable_operation_cost(promoted, owner_type)
-    promoted = _supply_fuel_units(promoted, owner_type)
+    promoted = _rename_fuel_curve_fields(promoted, owner_type)
     translated = Dict{String, Any}(
         key => translate_value(v, ledger, report) for
         (key, v) in promoted if !isnothing(v)
@@ -343,7 +365,7 @@ function translate_value(value::AbstractDict, ledger::Ledger, report::Conversion
         type_name = "StartUpStages"
         translated["startup_stages_type"] = "STAGES"
     end
-    _record_unmapped_nested_fields!(translated, type_name, report)
+    _record_unmapped_nested_fields!(translated, _psy6_type_name(type_name), report)
     return translated
 end
 

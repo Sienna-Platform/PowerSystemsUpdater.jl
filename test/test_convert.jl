@@ -30,7 +30,7 @@ end
                 thermal["operation_cost"]["variable_operation_cost"] for
                 thermal in raw["components"]["ThermalStandard"] if
                 thermal["operation_cost"]["variable_operation_cost"]["variable_cost_type"] ==
-                "FUEL"
+                "ENERGY_INPUT"
             ]
             @test !isempty(fuel_curves)
 
@@ -43,27 +43,27 @@ end
     end
 end
 
-@testset "convert_system: FuelCurve.startup_fuel_offtake round-trips" begin
+@testset "convert_system: FuelCurve.startup_fuel_offtake becomes startup_energy_input_offtake" begin
     # 5_bus_hydro_ed_sys's HydroDispatch carries
     # operation_cost.variable_operation_cost.startup_fuel_offtake.
-    # The schema regen added the field to FuelCurve, so it is no longer an unmapped-field
-    # finding (it was, before that fix) -- it must come through as a real InputOutputCurve.
+    # PSY6 names it EnergyInputCurve.startup_energy_input_offtake; it must come through
+    # renamed, as a real InputOutputCurve, not as an unmapped-field finding.
     dir = joinpath(@__DIR__, "..", "data", "PSISystems")
     path = joinpath(dir, "5_bus_hydro_ed_sys")
     if require_corpus_file(path)
         mktempdir() do tmp
             report = PSU.convert_system(path, tmp).report
-            @test !haskey(report.unmapped_fields, ("FuelCurve", "startup_fuel_offtake"))
+            @test !any(field -> occursin("fuel", field[2]), keys(report.unmapped_fields))
 
             system_json = joinpath(tmp, "system.json")
             raw = PSU.JSON.parsefile(system_json; dicttype = Dict{String, Any})
             offtakes = [
-                hydro["operation_cost"]["variable_operation_cost"]["startup_fuel_offtake"]
+                hydro["operation_cost"]["variable_operation_cost"]["startup_energy_input_offtake"]
                 for
                 hydro in raw["components"]["HydroDispatch"] if
                 haskey(
                     hydro["operation_cost"]["variable_operation_cost"],
-                    "startup_fuel_offtake",
+                    "startup_energy_input_offtake",
                 )
             ]
             @test !isempty(offtakes)
