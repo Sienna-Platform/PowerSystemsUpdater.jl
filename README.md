@@ -165,11 +165,12 @@ julia scripts/psy5_psy6_compare/run.jl data   # every generated case, all catego
 
 Results go to `scripts/psy5_psy6_compare/work/` (`--work DIR` to change):
 
-  - `summary.md`: one row per case, with its result, difference counts, and the components and
-    fields the updater's `ConversionReport` says it could not carry across.
+  - `summary.md`: the totals, a table of the unexpected differences across all cases, the cases
+    that need attention, and one row per case with its result and difference counts.
   - `run.log`: everything every step printed, appended per run.
-  - per case: `comparison.md` (including the conversion report), every difference in
-    `diffs.json`, the converted bundle, and a `<step>_error.txt` with the stack trace for any
+  - per case: `comparison.md`, which opens with a summary table of the differences (unexpected
+    first, then expected and informational), then the conversion report, then a details section
+    with each difference's reason and examples; every difference in `diffs.json`, the converted bundle, and a `<step>_error.txt` with the stack trace for any
     step that threw. A step clears its own and every later step's outputs before it runs, so a
     failure never leaves an earlier run's results standing in.
 

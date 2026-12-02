@@ -716,21 +716,6 @@ function site_type(d::Difference)
     return "$(d.psy5_type) → $(d.psy6_type)"
 end
 
-location(d::Difference) = isempty(d.path) ? site_type(d) : "$(site_type(d)).$(group_path(d.path))"
-
-example(d::Difference) = "$(d.name): $(brief(d.psy5)) → $(brief(d.psy6))"
-
-"""
-`diffs` grouped by `key`, largest group first.
-"""
-function group_by(key, items)
-    groups = Dict{Any, Vector{eltype(items)}}()
-    for item in items
-        push!(get!(Vector{eltype(items)}, groups, key(item)), item)
-    end
-    return sort!(collect(groups); by = g -> (-length(last(g)), string(first(g))))
-end
-
 """
 The first `n` distinct `items`, then how many more there are.
 """
@@ -743,38 +728,110 @@ function listed(items, n)
     return shown
 end
 
-function write_unexpected(io, diffs)
-    rows = [
-        (kind, type, path, length(group), example(first(group))) for
-        ((kind, type, path), group) in
-        group_by(d -> (d.kind, site_type(d), group_path(d.path)), diffs)
-    ]
-    md_table(io, ("kind", "type", "path", "count", "example (name: PSY5 → PSY6)"), rows)
+# What each difference kind means, as read in a report.
+const KIND_PHRASES = Dict(
+    "value" => "value differs",
+    "missing_field" => "missing in PSY6",
+    "extra_field" => "new in PSY6",
+    "moved_to_ext" => "no PSY6 field; kept in ext",
+    "unreadable" => "unreadable on one side",
+    "unreadable_both" => "unreadable on both sides",
+    "missing_component" => "component missing in PSY6",
+    "extra_component" => "component only in PSY6",
+    "missing_time_series" => "time series missing in PSY6",
+    "extra_time_series" => "time series only in PSY6",
+    "missing_supplemental_attribute" => "attribute missing in PSY6",
+    "extra_supplemental_attribute" => "attribute only in PSY6",
+    "system" => "system value differs",
+)
+
+const CLASS_LABELS = (unexpected = "❌ unexpected", expected = "expected", informational = "info")
+
+"""
+Differences that read as one finding: same classification, reason, kind, type and field
+(array indices folded).
+"""
+struct DifferenceGroup
+    class::Symbol
+    reason::String
+    kind::String
+    type::String
+    path::String
+    diffs::Vector{Difference}
 end
 
-function write_expected(io, classified)
-    rows = [
-        (
-            length(group),
-            first(group)[1].kind,
-            listed([location(d) for (d, _) in group], 3),
-            reason,
-        ) for (reason, group) in group_by(((_, reason),) -> reason, classified)
-    ]
-    md_table(io, ("count", "kind", "where", "reason"), rows)
+function describe(g::DifferenceGroup)
+    phrase = get(KIND_PHRASES, g.kind, g.kind)
+    if isempty(g.path)
+        return phrase
+    end
+    return "`$(g.path)` $phrase"
 end
 
-function write_informational(io, diffs)
-    rows = [
-        (
-            length(group),
-            kind,
-            type,
-            listed([group_path(d.path) for d in group], 4),
-            example(first(group)),
-        ) for ((kind, type), group) in group_by(d -> (d.kind, site_type(d)), diffs)
-    ]
-    md_table(io, ("count", "kind", "type", "fields", "example"), rows)
+const CLASS_ORDER = Dict(:unexpected => 1, :expected => 2, :informational => 3)
+
+function difference_groups(classified)
+    groups = Dict{Tuple, Vector{Difference}}()
+    for (d, class, reason) in classified
+        key = (class, reason, d.kind, site_type(d), group_path(d.path))
+        push!(get!(Vector{Difference}, groups, key), d)
+    end
+    found = [DifferenceGroup(k..., v) for (k, v) in groups]
+    return sort!(found; by = g -> (CLASS_ORDER[g.class], -length(g.diffs), g.type, g.path))
+end
+
+const MAX_EXAMPLES = 5
+
+function occurrences(n::Integer)
+    if n == 1
+        return "1 occurrence"
+    end
+    return "$n occurrences"
+end
+
+function write_summary_table(io, groups)
+    md_table(
+        io,
+        ("#", "result", "type", "difference", "count"),
+        [
+            (
+                "[$i](#d$i)",
+                CLASS_LABELS[g.class],
+                g.type,
+                describe(g),
+                length(g.diffs),
+            ) for (i, g) in enumerate(groups)
+        ],
+    )
+end
+
+function write_details(io, groups)
+    println(io, "## Details\n")
+    for (i, g) in enumerate(groups)
+        println(io, "<a id=\"d$i\"></a>")
+        println(io, "### $i. $(g.type) — $(describe(g))\n")
+        println(io, "$(CLASS_LABELS[g.class]) · $(occurrences(length(g.diffs)))\n")
+        if !isempty(g.reason)
+            println(io, "Why: $(g.reason)\n")
+        end
+        shown = first(g.diffs, MAX_EXAMPLES)
+        if all(d -> d.path == g.path, shown)
+            md_table(
+                io,
+                ("name", "PSY5", "PSY6"),
+                [(d.name, brief(d.psy5), brief(d.psy6)) for d in shown],
+            )
+        else
+            md_table(
+                io,
+                ("name", "path", "PSY5", "PSY6"),
+                [(d.name, d.path, brief(d.psy5), brief(d.psy6)) for d in shown],
+            )
+        end
+        if length(g.diffs) > MAX_EXAMPLES
+            println(io, "+$(length(g.diffs) - MAX_EXAMPLES) more in `$COMPARISON_DIFFS`.\n")
+        end
+    end
 end
 
 const CONVERSION_FINDINGS = (
@@ -823,9 +880,12 @@ struct CaseResult
     expected::Int
     informational::Int
     reason::String
+    # (type, difference, count) per group of unexpected differences.
+    unexpected_groups::Vector{Tuple{String, String, Int}}
 end
 
-CaseResult(case, failed_step, reason) = CaseResult(case, failed_step, 0, 0, 0, reason)
+CaseResult(case, failed_step, reason) =
+    CaseResult(case, failed_step, 0, 0, 0, reason, Tuple{String, String, Int}[])
 
 passed(r::CaseResult) = isnothing(r.failed_step) && r.unexpected == 0
 
@@ -857,33 +917,29 @@ end
 
 function write_case_report(dir, case, diffs, psy5_version, psy6_version, conversion)
     classified = [(d, classify(d)...) for d in diffs]
-    of(class) = [(d, reason) for (d, c, reason) in classified if c == class]
-    unexpected = first.(of(:unexpected))
-    expected = of(:expected)
-    informational = first.(of(:informational))
+    groups = difference_groups(classified)
+    count_of(class) = count(((_, c, _),) -> c == class, classified)
+    unexpected = count_of(:unexpected)
 
     open(joinpath(dir, COMPARISON_REPORT), "w") do io
-        println(io, "# $(case_name(case)): $(isempty(unexpected) ? "PASS" : "FAIL")\n")
+        println(io, "# $(case_name(case)): $(iszero(unexpected) ? "PASS" : "FAIL")\n")
         println(io, "`$case`  ")
         println(io, "PowerSystems $psy5_version → $psy6_version\n")
         println(
             io,
-            "**$(length(unexpected)) unexpected** · $(length(expected)) expected · " *
-            "$(length(informational)) informational\n",
+            "**$unexpected unexpected** · $(count_of(:expected)) expected · " *
+            "$(count_of(:informational)) informational\n",
         )
-        if !isempty(unexpected)
-            println(io, "## Unexpected differences\n")
-            write_unexpected(io, unexpected)
-        end
-        if !isempty(expected)
-            println(io, "## Expected (accepted PSY5 → PSY6 changes)\n")
-            write_expected(io, expected)
-        end
-        if !isempty(informational)
-            println(io, "## Informational (new in PSY6, moved to ext, or unreadable)\n")
-            write_informational(io, informational)
+        if isempty(groups)
+            println(io, "No differences.\n")
+        else
+            println(io, "## Summary\n")
+            write_summary_table(io, groups)
         end
         write_conversion(io, conversion)
+        if !isempty(groups)
+            write_details(io, groups)
+        end
     end
 
     open(joinpath(dir, COMPARISON_DIFFS), "w") do io
@@ -903,21 +959,21 @@ function write_case_report(dir, case, diffs, psy5_version, psy6_version, convers
         JSON.json(io, records; pretty = true)
     end
 
-    top = group_by(d -> (d.kind, location(d)), unexpected)
-    reason = join(
-        ["$kind $at ×$(length(group))" for ((kind, at), group) in first(top, 2)],
-        "; ",
-    )
-    if length(top) > 2
-        reason *= "; +$(length(top) - 2) more"
+    unexpected_groups = [
+        (g.type, describe(g), length(g.diffs)) for g in groups if g.class == :unexpected
+    ]
+    reason = join(["$type $what ×$n" for (type, what, n) in first(unexpected_groups, 2)], "; ")
+    if length(unexpected_groups) > 2
+        reason *= "; +$(length(unexpected_groups) - 2) more"
     end
     return CaseResult(
         case_name(case),
         nothing,
-        length(unexpected),
-        length(expected),
-        length(informational),
+        unexpected,
+        count_of(:expected),
+        count_of(:informational),
         reason,
+        unexpected_groups,
     )
 end
 
@@ -977,9 +1033,32 @@ function totals_line(results)
     return "$(join(shown, " · ")) — $(length(results)) cases"
 end
 
+"""
+Unexpected differences across all cases, one row per type and difference, most widespread
+first.
+"""
+function write_cross_case_differences(io, results)
+    rows = Dict{Tuple{String, String}, Tuple{Int, Int}}()
+    for r in results, (type, what, n) in r.unexpected_groups
+        cases, total = get(rows, (type, what), (0, 0))
+        rows[(type, what)] = (cases + 1, total + n)
+    end
+    if isempty(rows)
+        return
+    end
+    println(io, "## Unexpected differences\n")
+    sorted = sort!(collect(rows); by = p -> (-last(p)[1], -last(p)[2], first(p)))
+    md_table(
+        io,
+        ("type", "difference", "cases", "count"),
+        [(type, what, cases, total) for ((type, what), (cases, total)) in sorted],
+    )
+end
+
 function write_summary(io, work_dir, results)
     println(io, "# PSY5 → PSY6 comparison\n")
     println(io, totals_line(results), "\n")
+    write_cross_case_differences(io, results)
     failing = filter(!passed, results)
     if !isempty(failing)
         println(io, "## Needs attention ($(length(failing)))\n")
