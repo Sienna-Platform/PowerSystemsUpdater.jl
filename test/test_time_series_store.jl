@@ -496,6 +496,86 @@ end
     @test_throws PSU.Psy5FormatError piecewise_scale()
 end
 
+@testset "time series inferred multipliers" begin
+    owners = Dict(
+        "u-load" =>
+            synthetic_owner("PowerLoad", "u-load", Dict("max_active_power" => 2.0)),
+        "u-res" =>
+            synthetic_owner("VariableReserve", "u-res", Dict("requirement" => 0.5)),
+        "u-area" => synthetic_owner("Area", "u-area", Dict("peak_active_power" => 0.3)),
+        "u-gen" => synthetic_owner(
+            "ThermalStandard", "u-gen",
+            Dict("active_power_limits" => Dict("min" => 0.0, "max" => 0.25)),
+        ),
+    )
+    rows = [
+        synthetic_row(
+            1,
+            "ts-load",
+            "u-load",
+            "PowerLoad",
+            nothing;
+            name = "max_active_power",
+        ),
+        synthetic_row(
+            2,
+            "ts-res",
+            "u-res",
+            "VariableReserve",
+            nothing;
+            name = "requirement",
+        ),
+        synthetic_row(3, "ts-area", "u-area", "Area", nothing; name = "max_active_power"),
+        synthetic_row(
+            4,
+            "ts-fuel",
+            "u-gen",
+            "ThermalStandard",
+            nothing;
+            name = "fuel_cost",
+        ),
+    ]
+    @test PSU._psy5_accessor(rows[1]) == "get_max_active_power"
+    @test PSU._psy5_accessor(rows[2]) == "get_requirement"
+    @test PSU._psy5_accessor(rows[3]) == "get_peak_active_power"
+    @test isnothing(PSU._psy5_accessor(rows[4]))
+    profile = [0.2, 0.4, 0.8]
+    arrays = Dict{String, Array{Float64}}(r["time_series_uuid"] => profile for r in rows)
+    mktempdir() do tmp
+        case, ledger = synthetic_case(tmp, rows, arrays, owners)
+        out = joinpath(tmp, "out")
+        mkpath(out)
+        @test_logs (:warn, r"written unscaled") match_mode = :any PSU.convert_time_series(
+            case, ledger, out, PSU.ConversionReport(),
+        )
+        by_owner = Dict((e.owner_id, e.name) => e for e in catalog_entries(out))
+        store = InfraStore.open_store(
+            joinpath(out, PSU.TIME_SERIES_FILENAME); read_only = true,
+        )
+        try
+            entry(uuid, name) = by_owner[(PSU.lookup_id(ledger, uuid), name)]
+            values(e) = InfraStore.read_by_id(store, e.id).data
+            for (uuid, name, factor, per_unit_of, units) in (
+                ("u-load", "max_active_power", 2.0, "base_power", nothing),
+                ("u-res", "requirement", 50.0, nothing, "MW"),
+                ("u-area", "max_active_power", 30.0, nothing, "MW"),
+            )
+                e = entry(uuid, name)
+                @test values(e) ≈ profile .* factor
+                @test e.per_unit_of == per_unit_of
+                @test e.units == units
+                @test e.quantity_kind == "ActivePower"
+            end
+            fuel = entry("u-gen", "fuel_cost")
+            @test values(fuel) == profile
+            @test isnothing(fuel.per_unit_of)
+            @test isnothing(fuel.quantity_kind)
+        finally
+            InfraStore.close!(store)
+        end
+    end
+end
+
 @testset "time series unknown accessor and reservoir piecewise" begin
     owners = Dict{String, Any}(
         "u-gen" => synthetic_owner(
@@ -505,10 +585,13 @@ end
     )
     bad_marker = """{"__metadata__":{"module":"PowerSystems","function":"get_nonexistent"}}"""
     bad = synthetic_row(7, "ts-bad", "u-gen", "ThermalStandard", bad_marker; name = "bad")
+    unknown_declaration() = PSU._declaration(
+        "get_nonexistent", bad, owners, 100.0, PSU.ConversionReport(),
+    )
     for part in ("id=7", "ThermalStandard", "u-gen", "name=bad", "get_nonexistent")
-        @test_throws part PSU._has_scale("get_nonexistent", bad, owners, 100.0)
+        @test_throws part unknown_declaration()
     end
-    @test_throws PSU.Psy5FormatError PSU._has_scale("get_nonexistent", bad, owners, 100.0)
+    @test_throws PSU.Psy5FormatError unknown_declaration()
 
     hydro = synthetic_row(
         8, "ts-hyd", "u-hyd", "HydroReservoir", INFLOW_MARKER; name = "inflow",

@@ -3,7 +3,8 @@
 # one place that states these PSY5 assumptions and computes the factor that PSY6 needs.
 #
 # A PSY5 JSON stores device fields on the device base, so a factor read from a raw device dict is
-# already in CU. Owners with no `base_power` field store their fields on the system base.
+# already in CU. Services, areas and load zones have no `base_power` field and store their fields
+# on the system base. The rules cover only owner types that PSU translates.
 #
 # | PSY5 multiplier                                           | PSY5 meaning                          | PSY6 output                                                              | Factor                                    |
 # |-----------------------------------------------------------|---------------------------------------|--------------------------------------------------------------------------|-------------------------------------------|
@@ -33,12 +34,39 @@ const PSY5_MULTIPLIERS = Dict{String, Psy5Multiplier}(
     "get_inflow" => ReservoirMultiplier(),
 )
 
+# psy5 PowerSimulations ignored the stored multiplier and scaled each series by its formulation's
+# multiplier, so PSY5 systems built in code often store series with none. These rules recover
+# that multiplier from the series name and owner type. Other series with no multiplier are
+# written unscaled.
+const INFERRED_MULTIPLIERS = Dict{Tuple{String, String}, String}(
+    [
+        ("max_active_power", type) => "get_max_active_power" for type in (
+            "PowerLoad", "StandardLoad", "MotorLoad", "ExponentialLoad",
+            "InterruptiblePowerLoad", "InterruptibleStandardLoad", "ShiftablePowerLoad",
+            "RenewableDispatch", "RenewableNonDispatch", "HydroDispatch",
+            "HydroTurbine",
+            "ThermalStandard", "ThermalMultiStart",
+        )
+    ]...,
+    ("max_active_power", "Area") => "get_peak_active_power",
+    ("max_active_power", "LoadZone") => "get_peak_active_power",
+    ("requirement", "VariableReserve") => "get_requirement",
+    ("requirement", "VariableReserveNonSpinning") => "get_requirement",
+)
+
 """
-Return the multiplier for a PSY5 accessor name. Throw `Psy5FormatError` for an unknown name.
+Return the multiplier for the PSY5 accessor `name` on the association `row`. Throw
+`Psy5FormatError` for an unknown name.
 """
-function psy5_multiplier(name::AbstractString)
+function psy5_multiplier(name::AbstractString, row::AbstractDict)
     return get(PSY5_MULTIPLIERS, name) do
-        throw(Psy5FormatError("unknown PSY5 scaling factor multiplier accessor: $name"))
+        throw(
+            Psy5FormatError(
+                "unknown PSY5 scaling factor multiplier accessor $name " *
+                "(association id=$(row["id"]) owner_type=$(row["owner_type"]) " *
+                "owner_uuid=$(row["owner_uuid"]) name=$(row["name"]))",
+            ),
+        )
     end
 end
 
@@ -85,6 +113,10 @@ function _renewable_dispatch_reactive(raw::AbstractDict)
     return _renewable_reactive(raw)
 end
 
+# PSY5 has no reactive accessor for a ZIP load; psy5 PowerSimulations scaled its series by the
+# constant-power component.
+_standard_load_reactive(raw::AbstractDict) = _field(raw, "max_constant_reactive_power")
+
 function _generic_reactive(raw::AbstractDict)
     return _field_or_limits_max(raw, "max_reactive_power", "reactive_power_limits")
 end
@@ -99,45 +131,27 @@ const MAX_ACTIVE_POWER_RULES = Dict{String, Function}(
 const MAX_REACTIVE_POWER_RULES = Dict{String, Function}(
     "RenewableNonDispatch" => _renewable_reactive,
     "RenewableDispatch" => _renewable_dispatch_reactive,
+    "StandardLoad" => _standard_load_reactive,
+    "InterruptibleStandardLoad" => _standard_load_reactive,
 )
 
-function _factor(::MaxActivePower, raw::AbstractDict, ::Float64)
+"""
+Return the factor that converts a normalized PSY5 profile to PSY6 values, or `NaN` when the
+owner has no value for the PSY5 accessor. `system_base` is the system base power in MVA.
+"""
+function scale_factor(::MaxActivePower, raw::AbstractDict, ::Float64)
     return get(MAX_ACTIVE_POWER_RULES, component_type(raw), _generic_active)(raw)
 end
-function _factor(::MaxReactivePower, raw::AbstractDict, ::Float64)
+function scale_factor(::MaxReactivePower, raw::AbstractDict, ::Float64)
     return get(MAX_REACTIVE_POWER_RULES, component_type(raw), _generic_reactive)(raw)
 end
-function _factor(::Requirement, raw::AbstractDict, system_base::Float64)
+function scale_factor(::Requirement, raw::AbstractDict, system_base::Float64)
     return _field(raw, "requirement") * system_base
 end
-function _factor(::PeakActivePower, raw::AbstractDict, system_base::Float64)
+function scale_factor(::PeakActivePower, raw::AbstractDict, system_base::Float64)
     return _field(raw, "peak_active_power") * system_base
 end
-_factor(::ReservoirMultiplier, ::AbstractDict, ::Float64) = 1.0
-
-"""
-Return `true` when the PSY5 accessor of `m` has a finite value for the owner `raw`.
-"""
-function has_scale_factor(m::Psy5Multiplier, raw::AbstractDict, system_base::Float64)
-    return isfinite(_factor(m, raw, system_base))
-end
-
-"""
-Return the factor that converts a normalized PSY5 profile to PSY6 values. Throw
-`Psy5FormatError` when the owner has no factor. `system_base` is the system base power in MVA.
-"""
-function scale_factor(m::Psy5Multiplier, raw::AbstractDict, system_base::Float64)
-    factor = _factor(m, raw, system_base)
-    if !isfinite(factor)
-        throw(
-            Psy5FormatError(
-                "no scaling factor for multiplier $(nameof(typeof(m))) on " *
-                "$(component_type(raw)) $(get(raw, "name", "<unnamed>"))",
-            ),
-        )
-    end
-    return factor
-end
+scale_factor(::ReservoirMultiplier, ::AbstractDict, ::Float64) = 1.0
 
 function store_labels(::MaxActivePower)
     return (units = nothing, quantity_kind = "ActivePower", per_unit_of = "base_power")
