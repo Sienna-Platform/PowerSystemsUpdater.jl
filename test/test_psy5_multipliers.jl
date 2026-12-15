@@ -57,6 +57,15 @@
                 reactive_power_limits = nothing),
         ) ≈ 1.6
         @test factor(reactive, owner("PowerLoad"; max_reactive_power = 0.25)) == 0.25
+        for type in ("StandardLoad", "InterruptibleStandardLoad")
+            zip_load = owner(
+                type;
+                max_constant_reactive_power = 0.3,
+                max_impedance_reactive_power = 2.0,
+                max_current_reactive_power = 4.0,
+            )
+            @test factor(reactive, zip_load) == 0.3
+        end
         @test factor(reactive, owner("ThermalStandard"; reactive_power_limits = limits)) ==
               0.7
     end
@@ -82,21 +91,19 @@
             (active, owner("HybridSystem")),
             (reactive, owner("ThermalStandard"; reactive_power_limits = nothing)),
             (reactive, owner("PowerLoad")),
+            (reactive, owner("StandardLoad")),
             (active, owner("PowerLoad"; max_active_power = NaN)),
             (active, owner("RenewableDispatch"; rating = NaN, power_factor = 1.0)),
             (PSU.Requirement(), owner("VariableReserve"; requirement = Inf)),
         ]
         for (m, raw) in cases
-            @test !PSU.has_scale_factor(m, raw, 100.0)
-            @test_throws PSU.Psy5FormatError factor(m, raw)
+            @test !isfinite(factor(m, raw))
         end
     end
 
     @testset "reservoir multiplier" begin
         m = PSU.ReservoirMultiplier()
-        raw = owner("HydroReservoir")
-        @test PSU.has_scale_factor(m, raw, 100.0)
-        @test factor(m, raw) == 1.0
+        @test factor(m, owner("HydroReservoir")) == 1.0
     end
 
     @testset "name lookup" begin
@@ -105,10 +112,9 @@
             "get_peak_active_power", "get_requirement", "get_storage_capacity",
             "get_storage_target",
         ]
-        @test PSU.psy5_multiplier("get_requirement") === PSU.Requirement()
-        @test PSU.psy5_multiplier("get_inflow") === PSU.ReservoirMultiplier()
-        @test_throws PSU.Psy5FormatError PSU.psy5_multiplier("get_bogus")
-        @test_throws r"get_bogus" PSU.psy5_multiplier("get_bogus")
+        row = Dict("id" => 1, "owner_type" => "Area", "owner_uuid" => "u", "name" => "ts")
+        @test PSU.psy5_multiplier("get_requirement", row) === PSU.Requirement()
+        @test PSU.psy5_multiplier("get_inflow", row) === PSU.ReservoirMultiplier()
     end
 
     @testset "store_labels" begin

@@ -283,7 +283,7 @@ _store_features(row::AbstractDict) = _features(row)
 """
 What one row writes to the store: the factor that multiplies its array and the four labels.
 `scaled` is `true` when the row has a PSY5 multiplier that scales the array. A reservoir
-multiplier does not.
+multiplier does not. The factor is `NaN` when the owner has no value for the multiplier.
 """
 struct StoreDeclaration
     scaled::Bool
@@ -327,7 +327,7 @@ function _declaration(
     report::ConversionReport,
 )
     return _declaration(
-        psy5_multiplier(name), name, row, _owner_raw(owners, row), system_base, report,
+        psy5_multiplier(name, row), name, row, _owner_raw(owners, row), system_base, report,
     )
 end
 
@@ -456,24 +456,19 @@ Stage one association's array onto `batch`.
 document's `TimeSeriesAssociation` carries, written into the catalog because that is the copy PSY6's
 importer reads: it adopts the sidecar's catalog as the System's store rather than replaying
 the document's rows. InfraStore has always spelled it `quantity_kind`, so unlike the document
-side this needs no rename. The array is multiplied by the factor of the row's PSY5
-multiplier, computed from the raw owner in `owners`; `psy5_multipliers.jl` states the rules.
+side this needs no rename. The array is multiplied by `declaration.factor`;
+`psy5_multipliers.jl` states the rules.
 """
 function _stage_time_series!(
     ::SingleKind,
     batch::InfraStore.AddBatch,
     file::HDF5.File,
     row::AbstractDict,
+    declaration::StoreDeclaration,
     owner_id::Int,
-    owners::AbstractDict,
-    system_base::Float64,
-    report::ConversionReport,
 )
     data, layout = _legacy_array(file, row)
     values, element_type = _static_values(layout, data)
-    declaration = _declaration(
-        _scaling_factor_multiplier(row), row, owners, system_base, report,
-    )
     array = _scale_values(layout, values, declaration, row)
     series = InfraStore.SingleTimeSeries(
         _psy5_initial_timestamp(row),
@@ -502,17 +497,12 @@ function _stage_time_series!(
     batch::InfraStore.AddBatch,
     file::HDF5.File,
     row::AbstractDict,
+    declaration::StoreDeclaration,
     owner_id::Int,
-    owners::AbstractDict,
-    system_base::Float64,
-    report::ConversionReport,
 )
     data, layout = _legacy_array(file, row)
     values, element_type = _window_values(layout, data)
     windows = _window_count(row, size(values, 2))
-    declaration = _declaration(
-        _scaling_factor_multiplier(row), row, owners, system_base, report,
-    )
     array = _scale_values(layout, values, declaration, row)
     series = InfraStore.Deterministic(
         _psy5_initial_timestamp(row),
@@ -536,21 +526,6 @@ function _stage_time_series!(
         series;
         features = _store_features(row),
     )
-    return nothing
-end
-
-# Derived forecasts store no array of their own; `_derive_forecasts!` re-describes the
-# `SingleTimeSeries` they were derived from once every array is in the store.
-function _stage_time_series!(
-    ::DerivedDeterministicKind,
-    ::InfraStore.AddBatch,
-    ::HDF5.File,
-    ::AbstractDict,
-    ::Int,
-    ::AbstractDict,
-    ::Float64,
-    ::ConversionReport,
-)
     return nothing
 end
 
@@ -670,26 +645,6 @@ end
 
 # ── Dropping rows with no scale ─────────────────────────────────────────────────
 
-_has_scale(::Nothing, ::AbstractDict, ::AbstractDict, ::Float64) = true
-
-function _has_scale(
-    name::AbstractString,
-    row::AbstractDict,
-    owners::AbstractDict,
-    system_base::Float64,
-)
-    if !haskey(PSY5_MULTIPLIERS, name)
-        throw(
-            Psy5FormatError(
-                "unknown PSY5 scaling factor multiplier accessor $name " *
-                "(association id=$(row["id"]) owner_type=$(row["owner_type"]) " *
-                "owner_uuid=$(row["owner_uuid"]) name=$(row["name"]))",
-            ),
-        )
-    end
-    return has_scale_factor(psy5_multiplier(name), _owner_raw(owners, row), system_base)
-end
-
 # A derived forecast shares the array of its `SingleTimeSeries`, so it goes with its source.
 _follows_source(::DerivedDeterministicKind) = true
 _follows_source(::Psy5TimeSeriesKind) = false
@@ -697,39 +652,76 @@ _follows_source(::Psy5TimeSeriesKind) = false
 _row_identity(row::AbstractDict) = (String(row["owner_uuid"]), String(row["name"]))
 
 """
-Remove the rows whose PSY5 multiplier has no value for the owner, and the derived forecasts
-with the same `(owner, name)`. PSY5 could not read these series. Each removed row adds one
-entry to `report.dropped_time_series`, keyed by the owner type and the multiplier name.
+The PSY5 multiplier accessor of `row`: the stored one, else the one
+`INFERRED_MULTIPLIERS` gives for the series name and owner type, else `nothing`.
 """
-function _drop_unscaled_rows(
+function _psy5_accessor(row::AbstractDict)
+    stored = _scaling_factor_multiplier(row)
+    if !isnothing(stored)
+        return stored
+    end
+    return get(
+        INFERRED_MULTIPLIERS, (string(row["name"]), string(row["owner_type"])), nothing,
+    )
+end
+
+function _warn_unscaled(unscaled::AbstractDict{Tuple{String, String}, Int})
+    for ((owner_type, name), count) in unscaled
+        @warn "PSY5 time series has no scaling factor multiplier and no inferred one; " *
+              "its values are written unscaled and unlabeled" owner_type name count
+    end
+    return
+end
+
+"""
+Declare each stored row and remove the rows whose PSY5 multiplier has no value for the owner,
+with the derived forecasts of the same `(owner, name)`. PSY5 could not read these series. Each
+removed row adds one entry to `report.dropped_time_series`, keyed by the owner type and the
+multiplier name. Returns the kept rows and the stored rows paired with their declarations.
+Derived forecasts store no array, so they get no declaration. A row with no stored multiplier
+takes the one `_psy5_accessor` infers; a warning names each remaining unscaled
+`(owner type, name)`.
+"""
+function _declare_rows(
     rows::AbstractVector{R},
     owners::AbstractDict,
     system_base::Float64,
     report::ConversionReport,
 ) where {R <: AbstractDict}
-    multipliers = [_scaling_factor_multiplier(row) for row in rows]
-    unscaled = [
-        !_has_scale(name, row, owners, system_base) for
-        (row, name) in zip(rows, multipliers)
-    ]
-    names = Dict{Tuple{String, String}, String}(
-        _row_identity(row) => name for
-        (row, name, gone) in zip(rows, multipliers, unscaled) if gone
-    )
-    kept = R[]
-    for (row, name, gone) in zip(rows, multipliers, unscaled)
-        if gone
+    stored = Tuple{R, StoreDeclaration}[]
+    dropped = Dict{Tuple{String, String}, String}()
+    derived = R[]
+    unscaled = Dict{Tuple{String, String}, Int}()
+    for row in rows
+        if _follows_source(_time_series_kind(row))
+            push!(derived, row)
+            continue
+        end
+        name = _psy5_accessor(row)
+        if isnothing(name)
+            key = (string(row["owner_type"]), string(row["name"]))
+            unscaled[key] = get(unscaled, key, 0) + 1
+        end
+        declaration = _declaration(name, row, owners, system_base, report)
+        if isfinite(declaration.factor)
+            push!(stored, (row, declaration))
+        else
             record_dropped_time_series!(report, string(row["owner_type"]), name)
-        elseif _follows_source(_time_series_kind(row)) &&
-               haskey(names, _row_identity(row))
+            dropped[_row_identity(row)] = name
+        end
+    end
+    _warn_unscaled(unscaled)
+    kept = R[first(pair) for pair in stored]
+    for row in derived
+        if haskey(dropped, _row_identity(row))
             record_dropped_time_series!(
-                report, string(row["owner_type"]), names[_row_identity(row)],
+                report, string(row["owner_type"]), dropped[_row_identity(row)],
             )
         else
             push!(kept, row)
         end
     end
-    return kept
+    return kept, stored
 end
 
 # ── Entry point ─────────────────────────────────────────────────────────────────
@@ -760,7 +752,7 @@ function convert_time_series(
     destination = joinpath(out_dir, TIME_SERIES_FILENAME)
     owners = Dict{String, Any}(component_uuid(raw) => raw for raw in all_components(case))
     system_base = system_base_power(case)
-    rows = _drop_unscaled_rows(
+    rows, stored = _declare_rows(
         [
             row for row in read_associations(case.time_series_path) if
             owner_translated(ledger, row)
@@ -774,16 +766,14 @@ function convert_time_series(
     try
         batch = InfraStore.AddBatch()
         HDF5.h5open(case.time_series_path, "r") do file
-            for row in rows
+            for (row, declaration) in stored
                 _stage_time_series!(
                     _time_series_kind(row),
                     batch,
                     file,
                     row,
+                    declaration,
                     lookup_id(ledger, row["owner_uuid"]),
-                    owners,
-                    system_base,
-                    report,
                 )
             end
         end
