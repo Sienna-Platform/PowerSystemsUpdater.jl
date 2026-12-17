@@ -131,7 +131,12 @@
         # asserted exactly, so a wrong value (not just a missing key) would fail here.
         cases = [
             ("ProductionVariableCostCurve", "CostCurve", :variable_cost_type, "COST"),
-            ("ProductionVariableCostCurve", "FuelCurve", :variable_cost_type, "FUEL"),
+            (
+                "ProductionVariableCostCurve",
+                "EnergyInputCurve",
+                :variable_cost_type,
+                "ENERGY_INPUT",
+            ),
             ("ValueCurve", "InputOutputCurve", :curve_type, "INPUT_OUTPUT"),
             ("ValueCurve", "IncrementalCurve", :curve_type, "INCREMENTAL"),
             ("ValueCurve", "AverageRateCurve", :curve_type, "AVERAGE_RATE"),
@@ -242,7 +247,7 @@
         )
         translated_fuel = PSU.translate_value(fuel_curve, led, fuel_curve_rep)
         @test haskey(translated_fuel, "not_a_psy6_field")
-        @test fuel_curve_rep.unmapped_fields[("FuelCurve", "not_a_psy6_field")] == 1
+        @test fuel_curve_rep.unmapped_fields[("EnergyInputCurve", "not_a_psy6_field")] == 1
 
         # a buried reference to an already-skipped uuid is caught however deep it is
         # nested, since the fast path (references_skipped) does not recurse into a
@@ -428,6 +433,6 @@
             "__metadata__" => Dict("type" => "FuelCurve"),
             "fuel_cost" => 3.5,
         )
-        @test PSU.translate_value(harmless, led, harmless_rep)["fuel_cost"] == 3.5
+        @test PSU.translate_value(harmless, led, harmless_rep)["energy_input_cost"] == 3.5
     end
 end

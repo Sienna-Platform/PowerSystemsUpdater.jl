@@ -30,9 +30,13 @@ end
                 thermal["operation_cost"]["variable_operation_cost"] for
                 thermal in raw["components"]["ThermalStandard"] if
                 thermal["operation_cost"]["variable_operation_cost"]["variable_cost_type"] ==
-                "FUEL"
+                "ENERGY_INPUT"
             ]
             @test !isempty(fuel_curves)
+            @test all(c -> c["energy_input_type"] == "FUEL", fuel_curves)
+            @test all(c -> c["energy_input_units"] == "MMBtu", fuel_curves)
+            @test all(c -> c["energy_input_cost_units"] == "USD/MMBtu", fuel_curves)
+            @test all(c -> haskey(c, "energy_input_cost"), fuel_curves)
 
             doc = PSU.PCOM.read_document(system_json)
             for type_name in PSU.PCOM.component_type_names(doc)
@@ -43,27 +47,31 @@ end
     end
 end
 
-@testset "convert_system: FuelCurve.startup_fuel_offtake round-trips" begin
+@testset "convert_system: FuelCurve.startup_fuel_offtake becomes startup_energy_input_offtake" begin
     # 5_bus_hydro_ed_sys's HydroDispatch carries
     # operation_cost.variable_operation_cost.startup_fuel_offtake.
-    # The schema regen added the field to FuelCurve, so it is no longer an unmapped-field
-    # finding (it was, before that fix) -- it must come through as a real InputOutputCurve.
+    # PSY6 renames the field on EnergyInputCurve. It must come through as a real
+    # InputOutputCurve, not an unmapped-field finding.
     dir = joinpath(@__DIR__, "..", "data", "PSISystems")
     path = joinpath(dir, "5_bus_hydro_ed_sys")
     if require_corpus_file(path)
         mktempdir() do tmp
             report = PSU.convert_system(path, tmp).report
             @test !haskey(report.unmapped_fields, ("FuelCurve", "startup_fuel_offtake"))
+            @test !haskey(
+                report.unmapped_fields,
+                ("EnergyInputCurve", "startup_energy_input_offtake"),
+            )
 
             system_json = joinpath(tmp, "system.json")
             raw = PSU.JSON.parsefile(system_json; dicttype = Dict{String, Any})
             offtakes = [
-                hydro["operation_cost"]["variable_operation_cost"]["startup_fuel_offtake"]
+                hydro["operation_cost"]["variable_operation_cost"]["startup_energy_input_offtake"]
                 for
                 hydro in raw["components"]["HydroDispatch"] if
                 haskey(
                     hydro["operation_cost"]["variable_operation_cost"],
-                    "startup_fuel_offtake",
+                    "startup_energy_input_offtake",
                 )
             ]
             @test !isempty(offtakes)
@@ -114,32 +122,24 @@ end
             PSU.convert_system(path, tmp)
             system_json = joinpath(tmp, "system.json")
             raw = PSU.JSON.parsefile(system_json; dicttype = Dict{String, Any})
-            shut_downs =
-                [
-                    h["operation_cost"]["shut_down"] for
-                    h in raw["components"]["HybridSystem"]
-                ]
-            @test !isempty(shut_downs)
-            @test all(value -> typeof(value) === Dict{String, Any}, shut_downs)
-            @test all(value -> value["curve_type"] == "INPUT_OUTPUT", shut_downs)
-
-            # ICOM.decode (from_json's OpenAPI 1.1 replacement) on just the promoted
-            # MarketBidCost proves, on real corpus data, that the promoted curve is a valid
-            # InputOutputCurve independent of the rest of the document.
-            cost_json = Dict{String, Any}("cost_type" => "MARKET_BID")
-            for (key, value) in first(raw["components"]["HybridSystem"])["operation_cost"]
-                cost_json[key] = value
-            end
-            model = PSU.ICOM.decode(PSU.PCOM.MarketBidCost, cost_json)
-            @test typeof(model.shut_down) === PSU.PCOM.InputOutputCurve
+            doc = PSU.PCOM.read_document(system_json)
+            plants = [
+                p for p in doc.supplemental_attributes if
+                typeof(p) === PSU.POOM.HybridPowerPlant
+            ]
+            @test !isempty(plants)
+            @test all(
+                p -> typeof(p.operation_cost.shut_down) === PSU.PCOM.InputOutputCurve,
+                plants,
+            )
 
             # With ONEOF_DISCRIMINATORS' MarketBidCost/LoadCost entries the whole document
             # reads back, not just the isolated cost above.
-            doc = PSU.PCOM.read_document(system_json)
             for type_name in PSU.PCOM.component_type_names(doc)
                 @test length(PSU.PCOM.get_components(doc, type_name)) ==
                       length(raw["components"][type_name])
             end
+            @test length(doc.plant_associations) >= length(plants)
         end
     end
 end
@@ -375,7 +375,8 @@ end
     @test report.unmapped_types["SomeUnmappedGeneratorType"] == 1
     @test report.cascaded_skips["HybridSystem"] == 1
     @test PSU.is_skipped(ledger, "uuid-hybrid")
-    @test isempty(PSU.PCOM.get_components(doc, "HybridSystem"))
+    @test isempty(doc.supplemental_attributes)
+    @test isempty(doc.plant_associations)
 end
 
 @testset "build_document: one supplemental attribute shared by two owners" begin

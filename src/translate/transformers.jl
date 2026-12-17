@@ -26,8 +26,7 @@ end
 
 # Fields consumed by the circuit rather than the transformer container.
 const CIRCUIT_FIELDS = Set([
-    "arc", "tap", "r", "x", "rating", "rating_b", "rating_c",
-    "active_power_flow", "reactive_power_flow", "base_power",
+    "arc", "tap", "r", "x", "rating", "rating_b", "rating_c", "base_power",
     "base_voltage_primary", "base_voltage_secondary", "control_objective",
     "regulated_bus_number", "number_of_tap_positions", "available",
 ])
@@ -80,10 +79,13 @@ end
 
 """
 Fields consumed directly by the `TwoWindingTransformer` container rather than by
-`_circuit_source`'s allow-list or `build_kwargs`.
+`_circuit_source`'s allow-list or `build_kwargs`. The two branch flows are solved values that
+PSY6 does not store.
 """
-const TRANSFORMER_CONSUMED_FIELDS =
-    Set(["name", "primary_shunt", "winding_group_number", "α"])
+const TRANSFORMER_CONSUMED_FIELDS = Set([
+    "name", "primary_shunt", "winding_group_number", "α",
+    "active_power_flow", "reactive_power_flow",
+])
 
 """
 Record every PSY5 key on `raw` that is neither internal, nor routed to the circuit via
@@ -261,8 +263,6 @@ function _winding_circuit(
         :r => raw["r_$suffix"],
         :x => raw["x_$suffix"],
         :rating => get(raw, "rating_$suffix", nothing),
-        :active_power_flow => get(raw, "active_power_flow_$suffix", nothing),
-        :reactive_power_flow => get(raw, "reactive_power_flow_$suffix", nothing),
         :base_power => base_power_for(raw, ctx.system_base),
         :power_units => "COMPONENT_BASE",
         :base_voltage_primary => get(raw, "base_voltage_$suffix", nothing),

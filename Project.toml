@@ -21,17 +21,17 @@ TimeZones = "f269a46b-ccf7-5d73-abea-4c690281aa53"
 
 [sources]
 # Branch pin until the psy6-line InfrastructureSystems is registered.
-InfrastructureSystems = {url = "https://github.com/Sienna-Platform/InfrastructureSystems.jl.git", rev = "IS4"}
+InfrastructureSystems = {url = "https://github.com/Sienna-Platform/InfrastructureSystems.jl.git", rev = "jd/openapi-0.6.0"}
 
 [compat]
-InfrastructureCoreOpenAPIModels = "0.5"
-InfrastructureTimeSeriesOpenAPIModels = "0.5"
-PowerCoreOpenAPIModels = "0.5"
-PowerOperationsOpenAPIModels = "0.5"
+InfrastructureCoreOpenAPIModels = "0.6"
+InfrastructureTimeSeriesOpenAPIModels = "0.6"
+PowerCoreOpenAPIModels = "0.6"
+PowerOperationsOpenAPIModels = "0.6"
 Dates = "1"
 DocStringExtensions = "~0.8, ~0.9"
 HDF5 = "0.17"
-InfraStore = "0.17"
+InfraStore = "0.18"
 InfrastructureSystems = "3.6"
 JSON = "1"
 # Bumped from 0.2: the generated OpenAPI packages now require OpenAPI.jl 1.1's native

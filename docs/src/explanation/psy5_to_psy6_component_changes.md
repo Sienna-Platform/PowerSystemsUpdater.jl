@@ -167,6 +167,43 @@ The document's `element_type` and `application_data` are left unset. Both descri
 array, and PSY6 reads an array's description from the catalog — where `element_type` *is*
 written — so filling them into the document too would add a second copy with no reader.
 
+## Solved state, setpoints, and plants (schema 0.6.0)
+
+PSY5 stores solved state in the input record. The 0.6.0 input records do not.
+
+| PSY5                                                                                  | 0.6.0                                                        |
+|:------------------------------------------------------------------------------------- |:------------------------------------------------------------ |
+| `active_power`, `reactive_power` on generators, storage, `Source`, `HydroPumpTurbine` | `active_power_setpoint`, `reactive_power_setpoint`           |
+| `HydroPumpTurbine.active_power_pump`                                                  | `active_power_pump_setpoint`                                 |
+| `SynchronousCondenser.reactive_power`                                                 | `reactive_power_setpoint` (`control_mode` takes its default) |
+| `RenewableDispatch.power_factor`, `RenewableNonDispatch.power_factor`                 | `power_factor_setpoint`                                      |
+| `ACBus.magnitude` on a `PV`, `REF`, or `SLACK` bus                                    | `ACBus.voltage_setpoint`                                     |
+| `DCBus.magnitude` on a bus an `InterconnectingConverter` regulates (pu)               | `DCBus.voltage_setpoint` (kV)                                |
+| `DCBus.voltage_limits` (pu)                                                           | `DCBus.voltage_limits` (kV)                                  |
+| `AreaInterchange.active_power_flow`                                                   | `scheduled_transfer`                                         |
+| `TwoTerminalGenericHVDCLine.active_power_flow`                                        | `active_power_setpoint`                                      |
+| `TwoTerminalVSCLine.reactive_power_from`, `reactive_power_to`                         | `reactive_power_setpoint_from`, `reactive_power_setpoint_to` |
+| `InterconnectingConverter.dc_setpoint` in `DC_POWER` mode                             | `dc_power_setpoint`                                          |
+| `FuelCurve`                                                                           | `EnergyInputCurve`, `energy_input_type` `FUEL`               |
+| `HybridSystem`                                                                        | `HybridPowerPlant` attribute and `PlantAssociation` rows     |
+
+The converter drops these solved values and gives them no new home: `ACBus.angle`, the
+`active_power_flow` and `reactive_power_flow` of `Line`, `MonitoredLine`, and transformer
+circuits, `active_power_flow` and the angles of `TwoTerminalLCCLine`, `dc_current` of the VSC
+and converter types, `InterconnectingConverter.active_power`, and `ACBus.magnitude` on a `PQ` or
+`ISOLATED` bus.
+
+A `FuelCurve` has no unit in PSY5. The converter writes `energy_input_units` `MMBtu` and
+`energy_input_cost_units` `USD/MMBtu`. `fuel_cost` becomes `energy_input_cost` and
+`startup_fuel_offtake` becomes `startup_energy_input_offtake`.
+
+A `HybridSystem` is not a component in 0.6.0. The plant takes the id of the `HybridSystem`.
+Its `interconnection_rating` and limits convert from per unit of the hybrid `base_power` to
+MVA, MW, and MVAr. Each member unit gets an attribute association row and a `PlantAssociation`
+row with `group_index` 1. The converter records `interconnection_impedance` (when non-zero),
+`dynamic_injector`, `services`, and `available = false` as unmapped fields. Time series on the
+`HybridSystem` itself cannot move and count as cascaded skips.
+
 ## Document structure
 
 |                | PSY5                                          | PSY6                                                              |
@@ -187,7 +224,7 @@ Dropped without a stated replacement, and worth reporting when encountered:
 ## What PSY6 cannot yet express
 
 **Time-series-valued fields.** PSY5 embeds a `ForecastKey` or `StaticTimeSeriesKey` directly in
-a value field — `FuelCurve.fuel_cost` and `MarketBidCost.incremental_offer_curves` in the
+a value field — `FuelCurve.fuel_cost` (now `EnergyInputCurve.energy_input_cost`) and `MarketBidCost.incremental_offer_curves` in the
 corpus. PSY6 types these as scalars or curves, with no representation for "this comes from a
 time series."
 

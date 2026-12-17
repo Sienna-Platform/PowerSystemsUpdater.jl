@@ -166,10 +166,13 @@
     end
 
     @testset "DIRECT_TYPES" begin
-        @test length(PSU.DIRECT_TYPES) == 20
+        @test length(PSU.DIRECT_TYPES) == 17
         @test !(:Arc in PSU.DIRECT_TYPES)
         @test !(:ExponentialLoad in PSU.DIRECT_TYPES)
         @test !(:MonitoredLine in PSU.DIRECT_TYPES)
+        @test !(:ACBus in PSU.DIRECT_TYPES)
+        @test !(:DCBus in PSU.DIRECT_TYPES)
+        @test !(:HybridSystem in PSU.DIRECT_TYPES)
         @test !(:FixedAdmittance in PSU.DIRECT_TYPES)
         @test !(:TwoTerminalGenericHVDCLine in PSU.DIRECT_TYPES)
         @test !(:TwoTerminalLCCLine in PSU.DIRECT_TYPES)

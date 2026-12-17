@@ -136,7 +136,8 @@ end
             println(sprint(show, MIME("text/plain"), report))
         end
         @test isempty(unexpected)
-        @test isempty(report.cascaded_skips)
+        # A HybridSystem is a plant attribute in PSY6, so its own time series cascade.
+        @test issubset(keys(report.cascaded_skips), ["HybridSystem"])
 
         @test !isempty(report.unmapped_fields)
         @test haskey(report.unmapped_fields, ("TapTransformer", "tap_limits"))
