@@ -334,6 +334,8 @@ const CONVERTER_DC_SETPOINT_FIELDS = Dict(
     "DC_VOLTAGE_DROOP" => "dc_voltage_setpoint",
 )
 
+const CONVERTER_AC_CONTROL_MODES = Dict("AC_REACTIVE_POWER" => "AC_POWER_FACTOR")
+
 const CONVERTER_AC_SETPOINT_FIELDS = Dict("AC_REACTIVE_POWER" => "power_factor_setpoint")
 
 function _setpoint_field(table::AbstractDict, control::AbstractString, name::AbstractString)
@@ -367,7 +369,8 @@ end
 
 """
 PSY5 holds one `dc_setpoint` and one `ac_setpoint` per converter side, read according to the
-control mode. PSY6 has one field per controlled quantity. The DC voltage setpoint is per unit
+control mode. PSY6 has one field per controlled quantity. PSY5 `AC_REACTIVE_POWER` is a fixed
+power factor, so it becomes `AC_POWER_FACTOR`. The DC voltage setpoint is per unit
 of `rated_dc_voltage` in PSY5 and kV in PSY6. `suffix` is `"_from"` or `"_to"`.
 
 `remote_bus_control` is a bus number in PSY5 and a bus id in PSY6. Only zero converts. An
@@ -393,6 +396,7 @@ function _split_converter_setpoints(raw::AbstractDict, suffix::AbstractString)
         raw["ac_control$suffix"],
         name,
     )
+    converted["ac_control$suffix"] = CONVERTER_AC_CONTROL_MODES[raw["ac_control$suffix"]]
     converted[ac_field * suffix] = pop!(converted, "ac_setpoint$suffix")
     remote = pop!(converted, "remote_bus_control$suffix", 0)
     if !iszero(remote)
@@ -426,6 +430,7 @@ end
 _move_ac_setpoint!(::Val, ::AbstractDict) = nothing
 
 function _move_ac_setpoint!(::Val{:AC_REACTIVE_POWER}, converted::AbstractDict)
+    converted["ac_control"] = "AC_POWER_FACTOR"
     converted["power_factor_setpoint"] = pop!(converted, "ac_setpoint")
     return nothing
 end

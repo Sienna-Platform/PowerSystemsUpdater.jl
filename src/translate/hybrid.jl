@@ -63,6 +63,12 @@ function _record_hybrid_losses!(raw::AbstractDict, ctx::TranslationContext)
     return nothing
 end
 
+_device_base_curve(::Any) = false
+_device_base_curve(value::AbstractString) = value == "DEVICE_BASE"
+_device_base_curve(values::AbstractVector) = any(_device_base_curve, values)
+
+_device_base_curve(dict::AbstractDict) = any(_device_base_curve, values(dict))
+
 """
 The `HybridPowerPlant` for one PSY5 `HybridSystem`. PSY5 stores the interconnection ratings
 and limits in per unit of the hybrid's `base_power`. The attribute stores them in MVA, MW, and
@@ -70,6 +76,14 @@ MVAr, so they convert here.
 """
 function _hybrid_power_plant(raw::AbstractDict, plant_id::Int, ctx::TranslationContext)
     base_power = base_power_for(raw, ctx.system_base)
+    if _device_base_curve(get(raw, "operation_cost", nothing))
+        throw(
+            Psy5FormatError(
+                "HybridSystem \"$(raw["name"])\": operation_cost has a curve in DEVICE_BASE " *
+                "power units, which the HybridPowerPlant cost cannot carry",
+            ),
+        )
+    end
     source = Dict{String, Any}(
         "__metadata__" => raw["__metadata__"],
         "name" => raw["name"],

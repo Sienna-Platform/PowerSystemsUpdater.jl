@@ -102,6 +102,7 @@ end
         )
         @test power.dc_power_setpoint == 0.4
         @test power.power_factor_setpoint == 0.95
+        @test string(power.ac_control) == "AC_POWER_FACTOR"
         @test isempty(rep.unmapped_fields)
 
         ctx2, rep2 = _setpoint_ctx("p2", "b", "d")
