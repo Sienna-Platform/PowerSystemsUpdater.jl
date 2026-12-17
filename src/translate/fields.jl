@@ -332,8 +332,8 @@ decodes to `ABSENT`.
 
 Every resolved nested composite is also checked against its PSY6 fieldnames
 (`_record_unmapped_nested_fields!`), the same guard `build_kwargs` applies at the top level —
-otherwise a PSY5 field with no PSY6 counterpart inside a nested object would be forwarded into the output silently instead of
-being recorded as a finding.
+otherwise a PSY5 field with no PSY6 counterpart inside a nested object would be forwarded
+into the output silently instead of being recorded as a finding.
 """
 function translate_value(value::AbstractDict, ledger::Ledger, report::ConversionReport)
     if is_reference(value)

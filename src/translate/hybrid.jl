@@ -10,7 +10,8 @@ const HYBRID_MEMBER_FIELDS = ("thermal_unit", "renewable_unit", "storage", "elec
 """
 PSY5 `HybridSystem` fields that `add_hybrid_power_plants!` places on the attribute, links as
 a member, or drops as solved state or initial condition (`status`, `active_power`,
-`reactive_power`).
+`reactive_power`). `_record_hybrid_losses!` reports `interconnection_impedance` and
+`dynamic_injector` only when they hold data.
 """
 const HYBRID_CONSUMED_FIELDS = Set(
     vcat(
@@ -18,7 +19,8 @@ const HYBRID_CONSUMED_FIELDS = Set(
             "name", "bus", "base_power", "operation_cost", "interconnection_rating",
             "input_active_power_limits", "output_active_power_limits",
             "reactive_power_limits", "interconnection_efficiency", "status",
-            "active_power", "reactive_power", "available",
+            "active_power", "reactive_power", "available", "interconnection_impedance",
+            "dynamic_injector",
         ],
         collect(HYBRID_MEMBER_FIELDS),
     ),
@@ -36,8 +38,8 @@ end
 
 """
 Findings for PSY5 `HybridSystem` data with no PSY6 destination. The interconnection impedance,
-a dynamic injector, and `available = false` matter only when set. Services cannot attach because PSY6 has no
-hybrid component to carry a `ServiceAssociation`.
+a dynamic injector, and `available = false` matter only when set. Services cannot attach
+because PSY6 has no hybrid component to carry a `ServiceAssociation`.
 """
 function _record_hybrid_losses!(raw::AbstractDict, ctx::TranslationContext)
     impedance = get(raw, "interconnection_impedance", nothing)
@@ -54,11 +56,9 @@ function _record_hybrid_losses!(raw::AbstractDict, ctx::TranslationContext)
         record_unmapped_field!(ctx.report, "HybridSystem", "services")
     end
     for key in keys(raw)
-        if key in PSY5_INTERNAL_FIELDS || key in HYBRID_CONSUMED_FIELDS ||
-           key in ("interconnection_impedance", "dynamic_injector")
-            continue
+        if !(key in PSY5_INTERNAL_FIELDS || key in HYBRID_CONSUMED_FIELDS)
+            record_unmapped_field!(ctx.report, "HybridSystem", key)
         end
-        record_unmapped_field!(ctx.report, "HybridSystem", key)
     end
     return nothing
 end
