@@ -15,7 +15,7 @@ function _operational_flow_limit(raw::AbstractDict)
 end
 
 function translate(::Val{:MonitoredLine}, raw::AbstractDict, ctx::TranslationContext)
-    line_fields = copy(raw)
+    line_fields = copy(_with_psy6_fields(raw))
     delete!(line_fields, "flow_limits")
     extra = Dict{Symbol, Any}(
         :id => lookup_id(ctx.ledger, component_uuid(raw)),

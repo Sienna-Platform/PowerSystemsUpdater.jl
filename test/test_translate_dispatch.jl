@@ -166,10 +166,13 @@
     end
 
     @testset "DIRECT_TYPES" begin
-        @test length(PSU.DIRECT_TYPES) == 20
+        @test length(PSU.DIRECT_TYPES) == 17
         @test !(:Arc in PSU.DIRECT_TYPES)
         @test !(:ExponentialLoad in PSU.DIRECT_TYPES)
         @test !(:MonitoredLine in PSU.DIRECT_TYPES)
+        @test !(:ACBus in PSU.DIRECT_TYPES)
+        @test !(:DCBus in PSU.DIRECT_TYPES)
+        @test !(:HybridSystem in PSU.DIRECT_TYPES)
         @test !(:FixedAdmittance in PSU.DIRECT_TYPES)
         @test !(:TwoTerminalGenericHVDCLine in PSU.DIRECT_TYPES)
         @test !(:TwoTerminalLCCLine in PSU.DIRECT_TYPES)
@@ -262,10 +265,26 @@ end
     split = PSU._with_converter_setpoints(Val(:TwoTerminalVSCLine), vsc)
     @test split["dc_voltage_setpoint_from"] ≈ 420.0
     @test split["power_factor_setpoint_from"] == 0.9
+    @test split["ac_control_from"] == "AC_POWER_FACTOR"
+    @test split["ac_control_to"] == "AC_POWER_FACTOR"
     @test split["dc_power_setpoint_to"] == 0.4
     @test !haskey(split, "dc_setpoint_from")
     @test_throws PSU.Psy5FormatError PSU._with_converter_setpoints(
         Val(:TwoTerminalVSCLine),
         merge(vsc, Dict("rated_dc_voltage" => 0.0)),
     )
+end
+
+@testset "HybridSystem: DEVICE_BASE operation_cost curve is rejected" begin
+    raw = Dict{String, Any}(
+        "__metadata__" => Dict("type" => "HybridSystem"),
+        "name" => "hyb",
+        "bus" => Dict("value" => "b"),
+        "base_power" => 100.0,
+        "operation_cost" => Dict{String, Any}(
+            "variable" => Dict{String, Any}("power_units" => "DEVICE_BASE"),
+        ),
+    )
+    ctx = PSU.TranslationContext(PSU.Ledger(), PSU.ConversionReport(), 100.0, Set{String}())
+    @test_throws PSU.Psy5FormatError PSU._hybrid_power_plant(raw, 1, ctx)
 end

@@ -29,7 +29,12 @@ function build_document(case::Psy5Case, report::ConversionReport)
     )
     PCOM.reserve_ids!(doc, ledger.counter)
 
-    ctx = TranslationContext(ledger, report, system_base_power(case))
+    ctx = TranslationContext(
+        ledger,
+        report,
+        system_base_power(case),
+        regulated_dc_buses(case),
+    )
     # Masked sub-units translate before the HybridSystem that references them, so a
     # sub-unit's skip is known to references_skipped by the time its owner is checked.
     for raw in masked
@@ -45,6 +50,7 @@ function build_document(case::Psy5Case, report::ConversionReport)
     # allocate_id! may have advanced past the ids reserved above
     PCOM.reserve_ids!(doc, ledger.counter)
 
+    add_hybrid_power_plants!(doc, case, ctx)
     _add_supplemental_attributes!(doc, case, ctx)
     _add_service_associations!(doc, case, ctx)
     _record_time_series_skips!(case, ledger, report)

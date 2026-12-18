@@ -19,7 +19,7 @@ field; the value comes from `__metadata__.type`, not a formula on the name.
 """
 const ONEOF_DISCRIMINATORS = Dict{String, Tuple{Symbol, String}}(
     "CostCurve" => (:variable_cost_type, "COST"),
-    "FuelCurve" => (:variable_cost_type, "FUEL"),
+    "EnergyInputCurve" => (:variable_cost_type, "ENERGY_INPUT"),
     "InputOutputCurve" => (:curve_type, "INPUT_OUTPUT"),
     "IncrementalCurve" => (:curve_type, "INCREMENTAL"),
     "AverageRateCurve" => (:curve_type, "AVERAGE_RATE"),
@@ -241,18 +241,35 @@ function _rename_variable_operation_cost(
 end
 
 """
-PSY5 `FuelCurve` has no `fuel_units`: its y axis is MMBTU per hour by PSY5 convention. PSY6
-requires the field, so a `FuelCurve` without it gets `"MMBTU"`.
+PSY5 `FuelCurve` becomes a PSY6 `EnergyInputCurve` of type `FUEL`. PSY5 states no units: its
+y axis is MMBtu per hour and `fuel_cost` is USD per MMBtu, so the schema's two unit strings
+take those values.
 """
-const PSY5_FUEL_UNITS = "MMBTU"
+const PSY5_ENERGY_INPUT_UNITS = "MMBtu"
+const PSY5_ENERGY_INPUT_COST_UNITS = "USD/MMBtu"
 
-function _supply_fuel_units(value::AbstractDict, owner_type::Union{Nothing, AbstractString})
-    if owner_type != "FuelCurve" || haskey(value, "fuel_units")
+const FUEL_CURVE_RENAMES =
+    Dict(
+        "fuel_cost" => "energy_input_cost",
+        "startup_fuel_offtake" => "startup_energy_input_offtake",
+    )
+
+function _fuel_curve_as_energy_input(
+    value::AbstractDict,
+    owner_type::Union{Nothing, AbstractString},
+)
+    if owner_type != "FuelCurve"
         return value
     end
-    supplied = copy(value)
-    supplied["fuel_units"] = PSY5_FUEL_UNITS
-    return supplied
+    converted = Dict{String, Any}(get(FUEL_CURVE_RENAMES, k, k) => v for (k, v) in value)
+    converted["__metadata__"] = Dict{String, Any}(
+        "module" => "InfrastructureSystems",
+        "type" => "EnergyInputCurve",
+    )
+    converted["energy_input_units"] = PSY5_ENERGY_INPUT_UNITS
+    converted["energy_input_cost_units"] = PSY5_ENERGY_INPUT_COST_UNITS
+    converted["energy_input_type"] = "FUEL"
+    return converted
 end
 
 translate_value(value, ::Ledger, ::ConversionReport) = value
@@ -315,9 +332,8 @@ decodes to `ABSENT`.
 
 Every resolved nested composite is also checked against its PSY6 fieldnames
 (`_record_unmapped_nested_fields!`), the same guard `build_kwargs` applies at the top level —
-otherwise a PSY5 field with no PSY6 counterpart inside a nested object (for example
-`FuelCurve.startup_fuel_offtake`) would be forwarded into the output silently instead of
-being recorded as a finding.
+otherwise a PSY5 field with no PSY6 counterpart inside a nested object would be forwarded
+into the output silently instead of being recorded as a finding.
 """
 function translate_value(value::AbstractDict, ledger::Ledger, report::ConversionReport)
     if is_reference(value)
@@ -327,7 +343,7 @@ function translate_value(value::AbstractDict, ledger::Ledger, report::Conversion
     _check_no_time_series_pointers!(value, owner_type)
     promoted = _promote_market_bid_cost_scalars(value, owner_type)
     promoted = _rename_variable_operation_cost(promoted, owner_type)
-    promoted = _supply_fuel_units(promoted, owner_type)
+    promoted = _fuel_curve_as_energy_input(promoted, owner_type)
     translated = Dict{String, Any}(
         key => translate_value(v, ledger, report) for
         (key, v) in promoted if !isnothing(v)

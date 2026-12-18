@@ -2,6 +2,28 @@ struct TranslationContext
     ledger::Ledger
     report::ConversionReport
     system_base::Float64
+    regulated_dc_buses::Set{String}
+end
+
+const DC_VOLTAGE_CONTROL_MODES = Set(["DC_VOLTAGE", "DC_VOLTAGE_DROOP"])
+
+"""
+UUIDs of the DC buses whose voltage an `InterconnectingConverter` holds. PSY6 stores the
+target on the bus, so the bus translation needs this set.
+"""
+function regulated_dc_buses(case::Psy5Case)
+    buses = Set{String}()
+    for raw in components(case)
+        if component_type(raw) == "InterconnectingConverter" &&
+           raw["dc_control"] in DC_VOLTAGE_CONTROL_MODES
+            push!(buses, reference_uuid(raw["dc_bus"]))
+        end
+    end
+    return buses
+end
+
+function TranslationContext(ledger::Ledger, report::ConversionReport, system_base::Real)
+    return TranslationContext(ledger, report, Float64(system_base), Set{String}())
 end
 
 """
@@ -9,8 +31,7 @@ PSY5 type names that map onto an identically named PSY6 model. Everything else n
 bespoke `translate` method.
 """
 const DIRECT_TYPES = (
-    :ACBus, :Area, :AreaInterchange, :DCBus, :EnergyReservoirStorage,
-    :HybridSystem, :HydroDispatch,
+    :Area, :AreaInterchange, :EnergyReservoirStorage, :HydroDispatch,
     :HydroTurbine, :InterruptiblePowerLoad, :Line, :LoadZone,
     :MotorLoad, :PowerLoad, :RenewableDispatch, :RenewableNonDispatch,
     :Source, :StandardLoad, :SynchronousCondenser, :ThermalMultiStart, :ThermalStandard,
@@ -46,13 +67,90 @@ function translate(::Val{S}, raw::AbstractDict, ctx::TranslationContext) where {
 end
 
 """
+PSY5 fields that hold a solved value or an initial condition. A PSY6 input record does not
+store them (a bus angle, a branch flow, a converter current), and nothing in PSY6 receives
+them, so `_with_psy6_fields` drops them without a report entry.
+"""
+const PSY5_SOLVED_FIELDS = Dict{String, Set{String}}(
+    "ACBus" => Set(["angle"]),
+    "InterconnectingConverter" => Set(["active_power", "dc_current"]),
+    "Line" => Set(["active_power_flow", "reactive_power_flow"]),
+    "MonitoredLine" => Set(["active_power_flow", "reactive_power_flow"]),
+    "TwoTerminalLCCLine" =>
+        Set(["active_power_flow", "inverter_extinction_angle", "rectifier_delay_angle"]),
+    "TwoTerminalVSCLine" => Set(["active_power_flow", "dc_current"]),
+)
+
+const _GENERATOR_SETPOINTS = Dict(
+    "active_power" => "active_power_setpoint",
+    "reactive_power" => "reactive_power_setpoint",
+)
+
+const _RENEWABLE_SETPOINTS = merge(
+    _GENERATOR_SETPOINTS,
+    Dict("power_factor" => "power_factor_setpoint"),
+)
+
+"""
+PSY5 field name to the PSY6 setpoint field that now holds the value. PSY5 stores the dispatch
+or the last solved value; PSY6 stores the value a solve starts from or holds.
+"""
+const PSY5_SETPOINT_FIELDS = Dict{String, Dict{String, String}}(
+    "AreaInterchange" => Dict("active_power_flow" => "scheduled_transfer"),
+    "EnergyReservoirStorage" => _GENERATOR_SETPOINTS,
+    "HydroDispatch" => _GENERATOR_SETPOINTS,
+    "HydroPumpTurbine" => merge(
+        _GENERATOR_SETPOINTS,
+        Dict("active_power_pump" => "active_power_pump_setpoint"),
+    ),
+    "HydroTurbine" => _GENERATOR_SETPOINTS,
+    "RenewableDispatch" => _RENEWABLE_SETPOINTS,
+    "RenewableNonDispatch" => _RENEWABLE_SETPOINTS,
+    "Source" => _GENERATOR_SETPOINTS,
+    "SynchronousCondenser" => Dict("reactive_power" => "reactive_power_setpoint"),
+    "ThermalMultiStart" => _GENERATOR_SETPOINTS,
+    "ThermalStandard" => _GENERATOR_SETPOINTS,
+    "TwoTerminalGenericHVDCLine" =>
+        Dict("active_power_flow" => "active_power_setpoint"),
+    "TwoTerminalVSCLine" => Dict(
+        "reactive_power_from" => "reactive_power_setpoint_from",
+        "reactive_power_to" => "reactive_power_setpoint_to",
+    ),
+)
+
+const _NO_FIELDS = Set{String}()
+const _NO_RENAMES = Dict{String, String}()
+
+"""
+`raw` without its PSY5 solved fields and with PSY5 solved values moved to their PSY6 setpoint
+fields. Returns `raw` itself when its type has neither.
+"""
+function _with_psy6_fields(raw::AbstractDict)
+    type_name = component_type(raw)
+    solved = get(PSY5_SOLVED_FIELDS, type_name, _NO_FIELDS)
+    renames = get(PSY5_SETPOINT_FIELDS, type_name, _NO_RENAMES)
+    if isempty(solved) && isempty(renames)
+        return raw
+    end
+    converted = Dict{String, Any}()
+    for (key, value) in raw
+        if key in solved
+            continue
+        end
+        converted[get(renames, key, key)] = value
+    end
+    return converted
+end
+
+"""
 Build a single PSY6 model of type `T` by copying fields by name.
 """
 function direct_translate(
     ::Type{T},
-    raw::AbstractDict,
+    source::AbstractDict,
     ctx::TranslationContext,
 ) where {T <: ICOM.APIModel}
+    raw = _with_psy6_fields(source)
     id = lookup_id(ctx.ledger, component_uuid(raw))
     extra = Dict{Symbol, Any}(:id => id)
     if :base_power in fieldnames(T)
@@ -85,6 +183,58 @@ for name in DIRECT_TYPES
     )
         return direct_translate($(openapi_type(name)), raw, ctx)
     end
+end
+
+const REGULATED_BUS_TYPES = Set(["PV", "REF", "SLACK"])
+
+# PSY6 `ACBus.voltage_setpoint` is the only bus voltage input. PSY5 stores the solved
+# `magnitude` on every bus. A `PV`, `REF`, or `SLACK` bus has a device that regulates it, so its
+# `magnitude` becomes the setpoint. A `PQ` or `ISOLATED` bus has no regulating device, so its
+# solved `magnitude` is dropped.
+function translate(::Val{:ACBus}, raw::AbstractDict, ctx::TranslationContext)
+    converted = copy(raw)
+    magnitude = pop!(converted, "magnitude", nothing)
+    if get(raw, "bustype", "PQ") in REGULATED_BUS_TYPES && !isnothing(magnitude)
+        converted["voltage_setpoint"] = magnitude
+    end
+    return direct_translate(PCOM.ACBus, converted, ctx)
+end
+
+_dc_bus_kv(::Nothing, value, name::AbstractString) = throw(
+    Psy5FormatError(
+        "DCBus \"$name\": PSY5 stores DC voltage in per unit of base_voltage, which is " *
+        "null; PSY6 stores kV",
+    ),
+)
+_dc_bus_kv(base_voltage::Real, value::Real, ::AbstractString) = value * base_voltage
+
+function _dc_bus_limits_kv(::Nothing, ::Any, ::AbstractString)
+    return nothing
+end
+
+function _dc_bus_limits_kv(limits::AbstractDict, base_voltage, name::AbstractString)
+    return Dict{String, Any}(
+        "min" => _dc_bus_kv(base_voltage, limits["min"], name),
+        "max" => _dc_bus_kv(base_voltage, limits["max"], name),
+    )
+end
+
+# PSY6 stores `DCBus.voltage_limits` and `voltage_setpoint` in kV. PSY5 stores both in per
+# unit of `base_voltage` and stores the solved voltage as `magnitude`. The setpoint is the
+# `magnitude` when an `InterconnectingConverter` holds the DC voltage of the bus
+# (`TranslationContext.regulated_dc_buses`) and is unset otherwise. A bus with no
+# `base_voltage` cannot convert to kV, so a bus with limits or a held voltage raises an error.
+function translate(::Val{:DCBus}, raw::AbstractDict, ctx::TranslationContext)
+    converted = copy(raw)
+    name = string(get(raw, "name", "<unnamed>"))
+    base_voltage = get(raw, "base_voltage", nothing)
+    magnitude = pop!(converted, "magnitude", nothing)
+    if component_uuid(raw) in ctx.regulated_dc_buses && !isnothing(magnitude)
+        converted["voltage_setpoint"] = _dc_bus_kv(base_voltage, magnitude, name)
+    end
+    converted["voltage_limits"] =
+        _dc_bus_limits_kv(get(raw, "voltage_limits", nothing), base_voltage, name)
+    return direct_translate(PCOM.DCBus, converted, ctx)
 end
 
 # The cable exception, and the one type this translator cannot convert. PSY6 anchors
@@ -184,6 +334,8 @@ const CONVERTER_DC_SETPOINT_FIELDS = Dict(
     "DC_VOLTAGE_DROOP" => "dc_voltage_setpoint",
 )
 
+const PSY6_AC_POWER_FACTOR_MODE = "AC_POWER_FACTOR"
+
 const CONVERTER_AC_SETPOINT_FIELDS = Dict("AC_REACTIVE_POWER" => "power_factor_setpoint")
 
 function _setpoint_field(table::AbstractDict, control::AbstractString, name::AbstractString)
@@ -217,7 +369,8 @@ end
 
 """
 PSY5 holds one `dc_setpoint` and one `ac_setpoint` per converter side, read according to the
-control mode. PSY6 has one field per controlled quantity. The DC voltage setpoint is per unit
+control mode. PSY6 has one field per controlled quantity. PSY5 `AC_REACTIVE_POWER` is a fixed
+power factor, so it becomes `AC_POWER_FACTOR`. The DC voltage setpoint is per unit
 of `rated_dc_voltage` in PSY5 and kV in PSY6. `suffix` is `"_from"` or `"_to"`.
 
 `remote_bus_control` is a bus number in PSY5 and a bus id in PSY6. Only zero converts. An
@@ -243,6 +396,7 @@ function _split_converter_setpoints(raw::AbstractDict, suffix::AbstractString)
         raw["ac_control$suffix"],
         name,
     )
+    converted["ac_control$suffix"] = PSY6_AC_POWER_FACTOR_MODE
     converted[ac_field * suffix] = pop!(converted, "ac_setpoint$suffix")
     remote = pop!(converted, "remote_bus_control$suffix", 0)
     if !iszero(remote)
@@ -257,6 +411,39 @@ function _split_converter_setpoints(raw::AbstractDict, suffix::AbstractString)
 end
 
 _with_converter_setpoints(::Val, raw::AbstractDict) = raw
+
+"""
+PSY5 `InterconnectingConverter` holds one `dc_setpoint` and one `ac_setpoint`, read according
+to its control modes. In `DC_POWER` mode `dc_setpoint` is the active-power order. In the DC
+voltage modes the target is `DCBus.voltage_setpoint` of the DC bus in PSY6, which the bus
+translation sets, so `dc_setpoint` stays unmoved and the report records it. `ac_setpoint`
+follows the same table as the VSC terminals; an `AC_VOLTAGE` value stays unmoved for the same
+reason and the report records it.
+"""
+_move_dc_setpoint!(::Val, ::AbstractDict) = nothing
+
+function _move_dc_setpoint!(::Val{:DC_POWER}, converted::AbstractDict)
+    converted["dc_power_setpoint"] = pop!(converted, "dc_setpoint")
+    return nothing
+end
+
+_move_ac_setpoint!(::Val, ::AbstractDict) = nothing
+
+function _move_ac_setpoint!(::Val{:AC_REACTIVE_POWER}, converted::AbstractDict)
+    converted["ac_control"] = PSY6_AC_POWER_FACTOR_MODE
+    converted["power_factor_setpoint"] = pop!(converted, "ac_setpoint")
+    return nothing
+end
+
+function _with_converter_setpoints(
+    ::Val{:InterconnectingConverter},
+    raw::AbstractDict,
+)
+    converted = copy(raw)
+    _move_dc_setpoint!(Val(Symbol(raw["dc_control"])), converted)
+    _move_ac_setpoint!(Val(Symbol(raw["ac_control"])), converted)
+    return converted
+end
 
 function _with_converter_setpoints(::Val{:TwoTerminalVSCLine}, raw::AbstractDict)
     return _split_converter_setpoints(_split_converter_setpoints(raw, "_from"), "_to")
@@ -313,6 +500,7 @@ const TRANSLATED_TYPES = Set(
             "Arc", "ConstantReserve", "VariableReserve",
             "Transformer2W", "TapTransformer", "PhaseShiftingTransformer",
             "Transformer3W", "HydroReservoir", "ExponentialLoad", "FixedAdmittance",
+            "ACBus", "DCBus", "HybridSystem",
             "TwoTerminalGenericHVDCLine", "TwoTerminalLCCLine", "TwoTerminalVSCLine",
             "InterconnectingConverter", "HydroPumpTurbine", "TModelHVDCLine",
             "MonitoredLine",
