@@ -334,7 +334,7 @@ const CONVERTER_DC_SETPOINT_FIELDS = Dict(
     "DC_VOLTAGE_DROOP" => "dc_voltage_setpoint",
 )
 
-const CONVERTER_AC_CONTROL_MODES = Dict("AC_REACTIVE_POWER" => "AC_POWER_FACTOR")
+const PSY6_AC_POWER_FACTOR_MODE = "AC_POWER_FACTOR"
 
 const CONVERTER_AC_SETPOINT_FIELDS = Dict("AC_REACTIVE_POWER" => "power_factor_setpoint")
 
@@ -396,7 +396,7 @@ function _split_converter_setpoints(raw::AbstractDict, suffix::AbstractString)
         raw["ac_control$suffix"],
         name,
     )
-    converted["ac_control$suffix"] = CONVERTER_AC_CONTROL_MODES[raw["ac_control$suffix"]]
+    converted["ac_control$suffix"] = PSY6_AC_POWER_FACTOR_MODE
     converted[ac_field * suffix] = pop!(converted, "ac_setpoint$suffix")
     remote = pop!(converted, "remote_bus_control$suffix", 0)
     if !iszero(remote)
@@ -430,7 +430,7 @@ end
 _move_ac_setpoint!(::Val, ::AbstractDict) = nothing
 
 function _move_ac_setpoint!(::Val{:AC_REACTIVE_POWER}, converted::AbstractDict)
-    converted["ac_control"] = "AC_POWER_FACTOR"
+    converted["ac_control"] = PSY6_AC_POWER_FACTOR_MODE
     converted["power_factor_setpoint"] = pop!(converted, "ac_setpoint")
     return nothing
 end

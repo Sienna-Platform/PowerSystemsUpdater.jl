@@ -65,9 +65,8 @@ end
 
 _device_base_curve(::Any) = false
 _device_base_curve(value::AbstractString) = value == "DEVICE_BASE"
-_device_base_curve(values::AbstractVector) = any(_device_base_curve, values)
-
-_device_base_curve(dict::AbstractDict) = any(_device_base_curve, values(dict))
+_device_base_curve(container::Union{AbstractVector, AbstractDict}) =
+    any(_device_base_curve, values(container))
 
 """
 The `HybridPowerPlant` for one PSY5 `HybridSystem`. PSY5 stores the interconnection ratings
